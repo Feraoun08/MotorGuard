@@ -1,13 +1,13 @@
 
 import logging
-import time
+import threading
 from datetime import datetime, timezone
-from threading import Event
 from typing import Callable, Optional
 
 from simulator.config import MotorState
 from simulator.sensors import SensorSimulator
 from simulator.scenarios import apply_scenario
+from simulator.motor import MotorConfig, VirtualMotor
 
 
 logger = logging.getLogger("motor_guard.factory")
@@ -15,8 +15,15 @@ logger = logging.getLogger("motor_guard.factory")
 
 class FactoryEngine:
     """
-    Manages multiple virtual motors and generates measurements.
+    Runtime engine for a factory containing multiple virtual motors.
 
+    Supports:
+    - Dynamic motor registration and removal
+    - Individual motor start/stop
+    - Runtime scenario changes
+    - Thread-safe motor registry access
+    - Runtime motor status inspection
+    - Independent telemetry generation per motor
     """
 
     def __init__(
@@ -36,66 +43,188 @@ class FactoryEngine:
 
         self.interval_seconds = interval_seconds
 
-        self.motors = {}
+        self.motors: dict[str, VirtualMotor] = {}
 
-        self._stop_event = Event()
+        self._registry_lock = threading.RLock()
+        self._stop_event = threading.Event()
         self._running = False
 
-   
-    # MOTOR MANAGEMENT
-   
+    # ==========================================================
+    # MOTOR REGISTRY
+    # ==========================================================
 
-    def register_motor(self, motor):
-        """Register a motor with the factory."""
+    def register_motor(self, motor: VirtualMotor):
+        """
+        Register a motor at runtime.
 
-        if motor.motor_id in self.motors:
-            raise ValueError(
-                f"Motor already registered: {motor.motor_id}"
+        Motor IDs must be unique within this FactoryEngine.
+        """
+
+        if not isinstance(motor, VirtualMotor):
+            raise TypeError(
+                "motor must be a VirtualMotor instance"
             )
 
-        self.motors[motor.motor_id] = motor
+        with self._registry_lock:
+
+            if motor.motor_id in self.motors:
+                raise ValueError(
+                    f"Motor already registered: {motor.motor_id}"
+                )
+
+            self.motors[motor.motor_id] = motor
 
         logger.info(
             "Motor registered: %s",
             motor.motor_id,
         )
 
+        return motor
+
+    def register_motor_from_config(
+        self,
+        config: MotorConfig,
+    ) -> VirtualMotor:
+        """
+        Construct and register a motor from a MotorConfig.
+
+        Useful for future API-driven dynamic registration.
+        """
+
+        motor = VirtualMotor(config=config)
+
+        self.register_motor(motor)
+
+        return motor
+
     def unregister_motor(self, motor_id: str):
-        """Remove a motor from the factory."""
+        """
+        Remove a registered motor.
 
-        if motor_id not in self.motors:
-            raise ValueError(
-                f"Motor not registered: {motor_id}"
-            )
+        Running motors must be stopped before removal.
+        """
 
-        del self.motors[motor_id]
+        with self._registry_lock:
+
+            motor = self.get_motor(motor_id)
+
+            if motor.state != MotorState.STOPPED:
+                raise RuntimeError(
+                    f"Cannot unregister running motor: {motor_id}. "
+                    "Stop the motor first."
+                )
+
+            del self.motors[motor_id]
 
         logger.info(
             "Motor removed: %s",
             motor_id,
         )
 
-    def get_motor(self, motor_id: str):
+        return motor
+
+    def get_motor(self, motor_id: str) -> VirtualMotor:
         """Retrieve a registered motor."""
 
-        try:
-            return self.motors[motor_id]
-        except KeyError:
-            raise ValueError(
-                f"Motor not found: {motor_id}"
-            ) from None
+        with self._registry_lock:
 
-   
+            try:
+                return self.motors[motor_id]
+
+            except KeyError:
+                raise ValueError(
+                    f"Motor not registered: {motor_id}"
+                ) from None
+
+    def has_motor(self, motor_id: str) -> bool:
+        """Check whether a motor is registered."""
+
+        with self._registry_lock:
+            return motor_id in self.motors
+
+    def list_motors(self) -> list[VirtualMotor]:
+        """Return a snapshot of all registered motors."""
+
+        with self._registry_lock:
+            return list(self.motors.values())
+
+    @property
+    def motor_count(self) -> int:
+        """Number of currently registered motors."""
+
+        with self._registry_lock:
+            return len(self.motors)
+
+    def get_motor_status(self, motor_id: str) -> dict:
+        """Return runtime status for one motor."""
+
+        motor = self.get_motor(motor_id)
+
+        return motor.to_dict()
+
+    def get_runtime_status(self) -> dict:
+        """Return a snapshot of the entire factory runtime."""
+
+        with self._registry_lock:
+
+            motor_statuses = [
+                motor.to_dict()
+                for motor in self.motors.values()
+            ]
+
+            running_count = sum(
+                motor.state == MotorState.RUNNING
+                for motor in self.motors.values()
+            )
+
+            stopped_count = sum(
+                motor.state == MotorState.STOPPED
+                for motor in self.motors.values()
+            )
+
+            return {
+                "simulation_running": self._running,
+                "motor_count": len(self.motors),
+                "running_motors": running_count,
+                "stopped_motors": stopped_count,
+                "motors": motor_statuses,
+            }
+
+    # ==========================================================
     # MOTOR CONTROL
-   
+    # ==========================================================
 
     def start_motor(self, motor_id: str):
-        motor = self.get_motor(motor_id)
-        motor.start()
+        """Start an individual registered motor."""
+
+        with self._registry_lock:
+
+            motor = self.get_motor(motor_id)
+
+            motor.start()
+
+        logger.info(
+            "Motor started: %s",
+            motor_id,
+        )
+
+        return motor.to_dict()
 
     def stop_motor(self, motor_id: str):
-        motor = self.get_motor(motor_id)
-        motor.stop()
+        """Stop an individual registered motor."""
+
+        with self._registry_lock:
+
+            motor = self.get_motor(motor_id)
+
+            motor.stop()
+
+        logger.info(
+            "Motor stopped: %s",
+            motor_id,
+        )
+
+        return motor.to_dict()
 
     def change_scenario(
         self,
@@ -107,12 +236,14 @@ class FactoryEngine:
         during simulation.
         """
 
-        motor = self.get_motor(motor_id)
+        with self._registry_lock:
 
-        scenario = apply_scenario(
-            motor,
-            scenario_name,
-        )
+            motor = self.get_motor(motor_id)
+
+            scenario = apply_scenario(
+                motor,
+                scenario_name,
+            )
 
         logger.info(
             "Scenario changed for %s: %s",
@@ -122,11 +253,11 @@ class FactoryEngine:
 
         return scenario
 
-   
+    # ==========================================================
     # MEASUREMENT GENERATION
-   
+    # ==========================================================
 
-    def generate_motor_reading(self, motor):
+    def generate_motor_reading(self, motor: VirtualMotor):
         """
         Generate vibration and synthetic sensor measurements
         for one motor.
@@ -169,33 +300,37 @@ class FactoryEngine:
         """
         Execute one factory cycle.
 
-        Each motor is processed independently. An error in one
-        motor will not prevent the others from generating readings.
+        The registry lock ensures that a motor is not removed
+        while its measurement is being generated.
         """
 
         results = []
 
-        for motor in list(self.motors.values()):
+        with self._registry_lock:
 
-            if motor.state == MotorState.STOPPED:
-                continue
+            motors_snapshot = list(self.motors.values())
 
-            try:
-                reading = self.generate_motor_reading(motor)
+            for motor in motors_snapshot:
 
-                results.append(reading)
+                if motor.state == MotorState.STOPPED:
+                    continue
 
-            except Exception:
-                logger.exception(
-                    "Measurement generation failed for motor %s",
-                    motor.motor_id,
-                )
+                try:
+                    reading = self.generate_motor_reading(motor)
+
+                    results.append(reading)
+
+                except Exception:
+                    logger.exception(
+                        "Measurement generation failed for motor %s",
+                        motor.motor_id,
+                    )
 
         return results
 
-   
+    # ==========================================================
     # SIMULATION LOOP
-   
+    # ==========================================================
 
     def run(
         self,
@@ -208,8 +343,10 @@ class FactoryEngine:
         max_cycles=None means run until stop() is called
         or Ctrl+C is pressed.
 
-        on_reading can be a callback for processing each
-        measurement.
+        Motors can be registered or stopped while the
+        simulation is running.
+
+        on_reading processes every generated measurement.
         """
 
         if self._running:
@@ -222,9 +359,13 @@ class FactoryEngine:
 
         cycle = 0
 
-        logger.info("Factory simulation started.")
+        logger.info(
+            "Factory simulation started with %s motors.",
+            self.motor_count,
+        )
 
         try:
+
             while not self._stop_event.is_set():
 
                 cycle += 1
@@ -234,17 +375,23 @@ class FactoryEngine:
                 for reading in readings:
 
                     if on_reading is not None:
+
                         try:
                             on_reading(reading)
+
                         except Exception:
                             logger.exception(
-                                "Reading callback failed for %s",
+                                "Reading callback failed for motor %s",
                                 reading.get("motor_id"),
                             )
+
                     else:
                         print(reading)
 
-                if max_cycles is not None and cycle >= max_cycles:
+                if (
+                    max_cycles is not None
+                    and cycle >= max_cycles
+                ):
                     break
 
                 self._stop_event.wait(
@@ -252,6 +399,7 @@ class FactoryEngine:
                 )
 
         finally:
+
             self._running = False
 
             logger.info(
@@ -260,7 +408,7 @@ class FactoryEngine:
             )
 
     def stop(self):
-        """Request a graceful shutdown."""
+        """Request a graceful simulation shutdown."""
 
         self._stop_event.set()
 
