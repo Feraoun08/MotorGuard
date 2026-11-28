@@ -188,15 +188,10 @@ class AssetSynchronizer:
                 "id",
             )
 
-            existing_motor = engine.get_motor(
-                motor_id
-            )
-
-            if existing_motor is not None:
-
+            if engine.has_motor(motor_id):
                 report["motors_existing"].append(
-                    f"{factory_id}/{motor_id}"
-                )
+                    f"{factory_id}/{motor_id}")
+                
 
                 continue
 

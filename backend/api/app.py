@@ -3,6 +3,8 @@ import logging
 import os
 from contextlib import asynccontextmanager
 from pathlib import Path
+from backend.mqtt.runtime_command_service import RuntimeCommandService
+from backend.api.routers.runtime import router as runtime_router
 
 from backend.ml.model_loader import ModelLoader
 from backend.api.routers.diagnosis import router as diagnosis_router
@@ -67,6 +69,26 @@ async def lifespan(app: FastAPI):
     app.state.engine = engine
     app.state.session_factory = session_factory
     app.state.influx_store = influx_store
+    # =============================================================
+    # RUNTIME COMMAND SERVICE
+    # =============================================================
+
+    runtime_command_service = RuntimeCommandService(
+    config=config,
+    response_timeout=10,
+        )
+
+    runtime_connected = runtime_command_service.connect()
+
+    app.state.runtime_command_service = runtime_command_service
+
+    if runtime_connected:
+       logger.info("Runtime MQTT command service connected.")
+    else:
+       logger.warning(
+        "Runtime MQTT command service is disconnected. "
+        "Runtime API commands will be unavailable."
+    )
 
 
     project_root = Path(__file__).resolve().parents[2]
@@ -84,6 +106,8 @@ async def lifespan(app: FastAPI):
 
     finally:
         logger.info("Shutting down MotorGuard API")
+
+        runtime_command_service.disconnect()
 
         influx_store.close()
         engine.dispose()
@@ -129,7 +153,7 @@ app.include_router(factories_router)
 app.include_router(telemetry_router)
 app.include_router(maintenance_router)
 app.include_router(diagnosis_router)
-
+app.include_router(runtime_router)
 
 @app.get("/", tags=["General"])
 def root():
