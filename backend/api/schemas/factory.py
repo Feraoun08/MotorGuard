@@ -34,3 +34,23 @@ class MotorListResponse(BaseModel):
     total: int
     limit: int
     offset: int
+
+
+
+
+from pydantic import BaseModel, ConfigDict, Field
+
+
+class FactoryCreate(BaseModel):
+    id: str = Field(min_length=1, max_length=100)
+    name: str = Field(min_length=1, max_length=255)
+
+
+class ProductionLineCreate(BaseModel):
+    id: str = Field(min_length=1, max_length=100)
+    name: str = Field(min_length=1, max_length=255)
+
+
+class MotorCreate(BaseModel):
+    id: str = Field(min_length=1, max_length=100)
+    name: str = Field(min_length=1, max_length=255)

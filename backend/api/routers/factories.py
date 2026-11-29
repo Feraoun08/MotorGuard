@@ -9,6 +9,9 @@ from backend.api.schemas.factory import (
     ProductionLineResponse,
     MotorResponse,
     MotorListResponse,
+    FactoryCreate,
+    ProductionLineCreate,
+    MotorCreate,
 )
 
 
@@ -27,7 +30,23 @@ def get_factory_service(
 # =============================================================
 # FACTORIES
 # =============================================================
-
+@router.post(
+    "/factories",
+    response_model=FactoryResponse,
+    status_code=201,
+    summary="Create factory",
+)
+def create_factory(
+    payload: FactoryCreate,
+    service: FactoryService = Depends(get_factory_service),
+):
+    try:
+        return service.create_factory(
+            payload.id,
+            payload.name,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
 @router.get(
     '/factories',
     response_model=list[FactoryResponse],
@@ -57,7 +76,27 @@ def get_factory(
 # =============================================================
 # PRODUCTION LINES
 # =============================================================
-
+@router.post(
+    "/factories/{factory_id}/lines",
+    response_model=ProductionLineResponse,
+    status_code=201,
+    summary="Create production line",
+)
+def create_production_line(
+    factory_id: str,
+    payload: ProductionLineCreate,
+    service: FactoryService = Depends(get_factory_service),
+):
+    try:
+        return service.create_line(
+            factory_id,
+            payload.id,
+            payload.name,
+        )
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
 @router.get(
     '/factories/{factory_id}/lines',
     response_model=list[ProductionLineResponse],
@@ -92,7 +131,29 @@ def get_production_line(
 # =============================================================
 # MOTORS BY LINE
 # =============================================================
-
+@router.post(
+    "/factories/{factory_id}/lines/{line_id}/motors",
+    response_model=MotorResponse,
+    status_code=201,
+    summary="Create motor in production line",
+)
+def create_motor(
+    factory_id: str,
+    line_id: str,
+    payload: MotorCreate,
+    service: FactoryService = Depends(get_factory_service),
+):
+    try:
+        return service.create_motor(
+            factory_id,
+            line_id,
+            payload.id,
+            payload.name,
+        )
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
 @router.get(
     '/factories/{factory_id}/lines/{line_id}/motors',
     response_model=list[MotorResponse],

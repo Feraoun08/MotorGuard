@@ -1,15 +1,19 @@
 
 import logging
+import time
 
 from simulator.telemetry import serialize_telemetry
 from simulator.dataset_provider import DatasetProvider
 from simulator.factory import FactoryEngine
-from simulator.motor import MotorConfig, VirtualMotor
+from simulator.motor import VirtualMotor
 from simulator.sensors import SensorSimulator
-from simulator.config import SamplingMode
 
 from simulator.runtime_manager import FactoryRuntimeManager
 from simulator.runtime_commands import RuntimeCommandInterface
+
+from simulator.backend_asset_client import BackendAssetClient
+from simulator.asset_normalizer import AssetNormalizer
+from simulator.asset_synchronizer import AssetSynchronizer
 
 from communication.mqtt_config import MQTTConfig
 from communication.mqtt_publisher import MQTTPublisher
@@ -24,8 +28,6 @@ logging.basicConfig(
 
 logger = logging.getLogger("motor_guard.main")
 
-
-FACTORY_ID = "FACTORY_01"
 TELEMETRY_INTERVAL = 2.0
 
 
@@ -40,114 +42,46 @@ def display_reading(reading: dict):
 
 def main():
 
-    
-    # 1. INITIALIZE SIMULATOR COMPONENTS
-    
-
-    dataset_provider = DatasetProvider(random_seed=42)
-
-    sensor_simulator = SensorSimulator(random_seed=42)
-
-    factory = FactoryEngine(
-        dataset_provider=dataset_provider,
-        sensor_simulator=sensor_simulator,
-        interval_seconds=TELEMETRY_INTERVAL,
-    )
-
-    
-    # 2. CREATE MOTORS
-    
-
-    motor_1 = VirtualMotor(
-        config=MotorConfig(
-            motor_id="MOTOR_001",
-            name="Conveyor Motor",
-            bearing_condition="Normal_1",
-            factory_id=FACTORY_ID,
-            line_id="LINE_01",
-            sampling_mode=SamplingMode.RANDOM,
-        )
-    )
-
-    motor_2 = VirtualMotor(
-        config=MotorConfig(
-            motor_id="MOTOR_002",
-            name="Pump Motor",
-            bearing_condition="Ball_007_1",
-            factory_id=FACTORY_ID,
-            line_id="LINE_01",
-            sampling_mode=SamplingMode.RANDOM,
-        )
-    )
-
-    motor_3 = VirtualMotor(
-        config=MotorConfig(
-            motor_id="MOTOR_003",
-            name="Cooling Fan",
-            bearing_condition="IR_014_1",
-            factory_id=FACTORY_ID,
-            line_id="LINE_02",
-            sampling_mode=SamplingMode.SEQUENTIAL,
-        )
-    )
-
-    motors = [
-        motor_1,
-        motor_2,
-        motor_3,
-    ]
-
-    
-    # 3. MQTT CONFIGURATION
-    
+    # =========================================================
+    # 1. MQTT INITIALIZATION
+    # =========================================================
 
     publisher = None
     mqtt_adapter = None
     runtime_subscriber = None
+    mqtt_config = None
 
     mqtt_available = False
     runtime_commands_available = False
-
     published_readings = 0
 
     try:
 
         mqtt_config = MQTTConfig.from_env()
 
-        # ------------------------------------------------------
-        # 3.1 TELEMETRY PUBLISHER
-        # ------------------------------------------------------
-
         publisher = MQTTPublisher(mqtt_config)
-
         mqtt_available = publisher.connect()
 
         if mqtt_available:
 
             mqtt_adapter = MQTTFactoryAdapter(publisher)
 
-            logger.info(
-                "MQTT telemetry publisher connected."
-            )
+            logger.info("MQTT telemetry publisher connected.")
 
         else:
 
             logger.warning(
-                "Telemetry MQTT unavailable. "
-                "Local telemetry output enabled."
+                "Telemetry MQTT unavailable. Local output enabled."
             )
 
     except Exception:
 
-        logger.exception(
-            "MQTT telemetry publisher initialization failed."
-        )
-
+        logger.exception("MQTT initialization failed.")
         mqtt_available = False
 
-    
-    # 4. TELEMETRY CALLBACK
-    
+    # =========================================================
+    # 2. TELEMETRY CALLBACK
+    # =========================================================
 
     def handle_reading(reading: dict):
 
@@ -162,17 +96,15 @@ def main():
 
             except Exception:
 
-                logger.exception(
-                    "Failed to publish telemetry."
-                )
+                logger.exception("Telemetry publication failed.")
 
         else:
 
             display_reading(reading)
 
-    
-    # 5. INITIALIZE RUNTIME MANAGER
-    
+    # =========================================================
+    # 3. RUNTIME MANAGER
+    # =========================================================
 
     runtime_manager = FactoryRuntimeManager(
         on_reading=handle_reading,
@@ -182,60 +114,124 @@ def main():
         runtime_manager=runtime_manager,
     )
 
-    
-    # 6. REGISTER FACTORY
-    
+    # =========================================================
+    # 4. BACKEND ASSET LOADING
+    # =========================================================
 
-    runtime_manager.register_factory(
-        FACTORY_ID,
-        factory,
-    )
-
-    logger.info(
-        "Runtime factory registered: %s",
-        FACTORY_ID,
-    )
-
-    
-    # 7. REGISTER MOTORS
-    
-
-    for motor in motors:
-
-        runtime_manager.register_motor(
-            FACTORY_ID,
-            motor,
-        )
-
-        logger.info(
-            "Motor registered: %s | %s",
-            motor.motor_id,
-            motor.name,
-        )
-
-    
-    # 8. INITIAL MOTOR STATES
-    
-
-    for motor in motors:
-
-        runtime_manager.start_motor(
-            FACTORY_ID,
-            motor.motor_id,
-        )
-
-        logger.info(
-            "Motor started: %s",
-            motor.motor_id,
-        )
-
-    
-    # 9. INITIALIZE MQTT RUNTIME COMMAND SUBSCRIBER
-    
+    asset_client = None
+    asset_report = None
+    factories = []
 
     try:
 
-        if mqtt_available:
+        asset_client = BackendAssetClient()
+
+        normalizer = AssetNormalizer(
+            client=asset_client,
+        )
+
+        assets = normalizer.normalize()
+
+        logger.info(
+            "Backend asset discovery completed."
+        )
+
+        # Create a dedicated simulation engine per factory.
+        def create_factory_engine(factory_id: str):
+
+            return FactoryEngine(
+                dataset_provider=DatasetProvider(),
+                sensor_simulator=SensorSimulator(),
+                interval_seconds=TELEMETRY_INTERVAL,
+            )
+
+        synchronizer = AssetSynchronizer(
+            runtime_manager=runtime_manager,
+            engine_factory=create_factory_engine,
+        )
+
+        asset_report = synchronizer.sync_assets(assets)
+
+        logger.info(
+            "Asset synchronization report: %s",
+            asset_report,
+        )
+
+        if not asset_report["success"]:
+            raise RuntimeError(
+                "Asset synchronization failed. "
+                "Check synchronization report."
+            )
+
+        factories = assets.get("factories", [])
+
+        if not factories:
+            raise RuntimeError(
+                "Backend returned no factories to simulate."
+            )
+
+    except Exception:
+
+        logger.exception(
+            "Backend asset loading or synchronization failed."
+        )
+
+        if asset_client is not None:
+            asset_client.close()
+
+        if publisher is not None:
+            publisher.disconnect()
+
+        return
+
+    # =========================================================
+    # 5. START DISCOVERED MOTORS
+    # =========================================================
+
+    started_motors = []
+
+    for factory_asset in factories:
+
+        factory_id = factory_asset["id"]
+
+        for line in factory_asset.get("lines", []):
+
+            for motor_asset in line.get("motors", []):
+
+                motor_id = motor_asset["id"]
+
+                try:
+
+                    runtime_manager.start_motor(
+                        factory_id,
+                        motor_id,
+                    )
+
+                    started_motors.append(
+                        (factory_id, motor_id)
+                    )
+
+                    logger.info(
+                        "Motor started | factory=%s | motor=%s",
+                        factory_id,
+                        motor_id,
+                    )
+
+                except Exception:
+
+                    logger.exception(
+                        "Motor start failed | factory=%s | motor=%s",
+                        factory_id,
+                        motor_id,
+                    )
+
+    # =========================================================
+    # 6. MQTT RUNTIME COMMAND SUBSCRIBER
+    # =========================================================
+
+    try:
+
+        if mqtt_available and mqtt_config is not None:
 
             runtime_subscriber = RuntimeCommandSubscriber(
                 config=mqtt_config,
@@ -252,10 +248,6 @@ def main():
                     "Runtime command subscriber connected."
                 )
 
-                logger.info(
-                    "Listening on runtime command topic."
-                )
-
             else:
 
                 logger.warning(
@@ -265,8 +257,7 @@ def main():
         else:
 
             logger.warning(
-                "Runtime commands disabled because MQTT "
-                "telemetry connection is unavailable."
+                "Runtime commands disabled because MQTT is unavailable."
             )
 
     except Exception:
@@ -277,29 +268,39 @@ def main():
 
         runtime_commands_available = False
 
-    
-    # 10. START FACTORY RUNTIME
-    
+    # =========================================================
+    # 7. START FACTORIES
+    # =========================================================
+
+    started_factories = []
 
     try:
 
-        runtime_manager.start_factory(
-            FACTORY_ID,
-        )
+        for factory_asset in factories:
 
-        logger.info(
-            "Factory runtime started: %s",
-            FACTORY_ID,
+            factory_id = factory_asset["id"]
+
+            runtime_manager.start_factory(factory_id)
+
+            started_factories.append(factory_id)
+
+            logger.info(
+                "Factory runtime started: %s",
+                factory_id,
+            )
+
+        total_motors = sum(
+            len(line.get("motors", []))
+            for factory in factories
+            for line in factory.get("lines", [])
         )
 
         logger.info("=" * 70)
         logger.info("MOTORGUARD SIMULATOR RUNNING")
-        logger.info("Factory: %s", FACTORY_ID)
-        logger.info("Registered motors: %s", len(motors))
-        logger.info(
-            "Motor IDs: %s",
-            ", ".join(motor.motor_id for motor in motors),
-        )
+        logger.info("Factories: %s", len(started_factories))
+        logger.info("Factory IDs: %s", started_factories)
+        logger.info("Motors discovered: %s", total_motors)
+        logger.info("Motors started: %s", len(started_motors))
         logger.info(
             "Telemetry interval: %s seconds",
             TELEMETRY_INTERVAL,
@@ -315,52 +316,44 @@ def main():
         logger.info("Press CTRL+C to stop.")
         logger.info("=" * 70)
 
-        # ------------------------------------------------------
-        # Keep the main thread alive while runtime threads run.
-        # ------------------------------------------------------
-
-        import time
-
         while True:
             time.sleep(1)
 
     except KeyboardInterrupt:
 
-        logger.info(
-            "Shutdown requested by user."
-        )
+        logger.info("Shutdown requested by user.")
 
     except Exception:
 
-        logger.exception(
-            "Simulator terminated unexpectedly."
-        )
+        logger.exception("Simulator terminated unexpectedly.")
 
     finally:
 
-        # ======================================================
-        # 11. SHUTDOWN FACTORY
-        # ======================================================
+        # -----------------------------------------------------
+        # 8. STOP FACTORIES
+        # -----------------------------------------------------
 
-        try:
+        for factory_id in reversed(started_factories):
 
-            runtime_manager.stop_factory(
-                FACTORY_ID,
-            )
+            try:
 
-            logger.info(
-                "Factory runtime stopped."
-            )
+                runtime_manager.stop_factory(factory_id)
 
-        except Exception:
+                logger.info(
+                    "Factory stopped: %s",
+                    factory_id,
+                )
 
-            logger.exception(
-                "Failed to stop factory runtime cleanly."
-            )
+            except Exception:
 
-        # ======================================================
-        # 12. SHUTDOWN RUNTIME MQTT SUBSCRIBER
-        # ======================================================
+                logger.exception(
+                    "Failed stopping factory: %s",
+                    factory_id,
+                )
+
+        # -----------------------------------------------------
+        # 9. DISCONNECT RUNTIME SUBSCRIBER
+        # -----------------------------------------------------
 
         if runtime_subscriber is not None:
 
@@ -368,19 +361,15 @@ def main():
 
                 runtime_subscriber.disconnect()
 
-                logger.info(
-                    "Runtime command subscriber disconnected."
-                )
-
             except Exception:
 
                 logger.exception(
-                    "Runtime subscriber shutdown error."
+                    "Runtime subscriber shutdown failed."
                 )
 
-        # ======================================================
-        # 13. SHUTDOWN TELEMETRY MQTT PUBLISHER
-        # ======================================================
+        # -----------------------------------------------------
+        # 10. DISCONNECT TELEMETRY MQTT
+        # -----------------------------------------------------
 
         if publisher is not None:
 
@@ -388,19 +377,31 @@ def main():
 
                 publisher.disconnect()
 
-                logger.info(
-                    "Telemetry MQTT publisher disconnected."
+            except Exception:
+
+                logger.exception(
+                    "MQTT publisher shutdown failed."
                 )
+
+        # -----------------------------------------------------
+        # 11. CLOSE BACKEND CLIENT
+        # -----------------------------------------------------
+
+        if asset_client is not None:
+
+            try:
+
+                asset_client.close()
 
             except Exception:
 
                 logger.exception(
-                    "MQTT publisher shutdown error."
+                    "Backend asset client shutdown failed."
                 )
 
-        # ======================================================
-        # 14. FINAL STATISTICS
-        # ======================================================
+        # -----------------------------------------------------
+        # 12. STATISTICS
+        # -----------------------------------------------------
 
         if mqtt_adapter is not None:
 

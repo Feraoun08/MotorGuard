@@ -14,7 +14,60 @@ class FactoryService:
 
     
     # FACTORIES
-    
+        # CREATE ASSETS
+
+    def create_factory(self, factory_id: str, name: str):
+        if self.repository.get_factory(factory_id):
+            raise ValueError(
+                f"Factory '{factory_id}' already exists"
+            )
+
+        return self.repository.create_factory(
+            factory_id,
+            name,
+        )
+
+    def create_line(
+        self,
+        factory_id: str,
+        line_id: str,
+        name: str,
+    ):
+        self.get_factory(factory_id)
+
+        if self.repository.get_line(factory_id, line_id):
+            raise ValueError(
+                f"Line '{line_id}' already exists "
+                f"in factory '{factory_id}'"
+            )
+
+        return self.repository.create_line(
+            factory_id,
+            line_id,
+            name,
+        )
+
+    def create_motor(
+        self,
+        factory_id: str,
+        line_id: str,
+        motor_id: str,
+        name: str,
+    ):
+        self.get_line(factory_id, line_id)
+
+        if self.repository.get_motor(factory_id, motor_id):
+            raise ValueError(
+                f"Motor '{motor_id}' already exists "
+                f"in factory '{factory_id}'"
+            )
+
+        return self.repository.create_motor(
+            factory_id,
+            line_id,
+            motor_id,
+            name,
+        )
 
     def list_factories(self):
         return self.repository.list_factories()

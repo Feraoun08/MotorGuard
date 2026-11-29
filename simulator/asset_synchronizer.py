@@ -5,6 +5,7 @@ from typing import Callable, Any
 from simulator.factory import FactoryEngine
 from simulator.motor import MotorConfig, VirtualMotor
 from simulator.runtime_manager import FactoryRuntimeManager
+from simulator.config import SamplingMode
 
 logger = logging.getLogger("motorguard.simulator.asset_sync")
 
@@ -24,7 +25,8 @@ class AssetSynchronizer:
     """
 
     DEFAULT_BEARING_CONDITION = "Normal_1"
-    DEFAULT_SAMPLING_MODE = "RANDOM"
+    DEFAULT_SAMPLING_MODE = SamplingMode.RANDOM.value
+   
 
     def __init__(
         self,

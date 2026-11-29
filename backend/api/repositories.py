@@ -162,3 +162,54 @@ class FactoryRepository:
             )
 
         return self.session.scalar(statement) or 0
+        # CREATE ASSETS
+
+    def create_factory(self, factory_id: str, name: str) -> Factory:
+        factory = Factory(
+            id=factory_id,
+            name=name,
+        )
+
+        self.session.add(factory)
+        self.session.commit()
+        self.session.refresh(factory)
+
+        return factory
+
+    def create_line(
+        self,
+        factory_id: str,
+        line_id: str,
+        name: str,
+    ) -> ProductionLine:
+        line = ProductionLine(
+            factory_id=factory_id,
+            id=line_id,
+            name=name,
+        )
+
+        self.session.add(line)
+        self.session.commit()
+        self.session.refresh(line)
+
+        return line
+
+    def create_motor(
+        self,
+        factory_id: str,
+        line_id: str,
+        motor_id: str,
+        name: str,
+    ) -> Motor:
+        motor = Motor(
+            factory_id=factory_id,
+            line_id=line_id,
+            id=motor_id,
+            name=name,
+        )
+
+        self.session.add(motor)
+        self.session.commit()
+        self.session.refresh(motor)
+
+        return motor
